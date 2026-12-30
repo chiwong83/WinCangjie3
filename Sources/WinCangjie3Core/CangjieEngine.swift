@@ -1,0 +1,603 @@
+import Foundation
+
+/// Platform-independent keyboard input abstraction for unit testing & macOS IMK bridging.
+public struct KeyInput {
+    public let characters: String
+    public let keyCode: UInt16
+    public let hasCommand: Bool
+    public let hasControl: Bool
+    public let hasOption: Bool
+    public let hasShift: Bool
+    public let hasCapsLock: Bool
+
+    public init(
+        characters: String,
+        keyCode: UInt16,
+        hasCommand: Bool = false,
+        hasControl: Bool = false,
+        hasOption: Bool = false,
+        hasShift: Bool = false,
+        hasCapsLock: Bool = false
+    ) {
+        self.characters = characters
+        self.keyCode = keyCode
+        self.hasCommand = hasCommand
+        self.hasControl = hasControl
+        self.hasOption = hasOption
+        self.hasShift = hasShift
+        self.hasCapsLock = hasCapsLock
+    }
+}
+
+/// Standard macOS virtual key codes used by the engine.
+public enum VirtualKeyCode {
+    public static let returnKey: UInt16 = 36
+    public static let tab: UInt16 = 48
+    public static let space: UInt16 = 49
+    public static let backspace: UInt16 = 51
+    public static let escape: UInt16 = 53
+    public static let enterNumpad: UInt16 = 76
+    public static let pageUp: UInt16 = 116
+    public static let pageDown: UInt16 = 121
+    public static let leftArrow: UInt16 = 123
+    public static let rightArrow: UInt16 = 124
+    public static let downArrow: UInt16 = 125
+    public static let upArrow: UInt16 = 126
+}
+
+/// Snapshot passed to the UI to render the floating candidate window.
+public struct CandidatePresentation: Equatable {
+    public let radicals: String
+    public let rawCode: String
+    public let isWildcard: Bool
+    public let pageCandidates: [CangjieCandidate]
+    public let selectedIndexInPage: Int
+    public let currentPage: Int       // 0-based
+    public let totalPages: Int
+    public let totalCandidates: Int
+    public let showCodeHints: Bool
+
+    public init(
+        radicals: String,
+        rawCode: String,
+        isWildcard: Bool,
+        pageCandidates: [CangjieCandidate],
+        selectedIndexInPage: Int,
+        currentPage: Int,
+        totalPages: Int,
+        totalCandidates: Int,
+        showCodeHints: Bool
+    ) {
+        self.radicals = radicals
+        self.rawCode = rawCode
+        self.isWildcard = isWildcard
+        self.pageCandidates = pageCandidates
+        self.selectedIndexInPage = selectedIndexInPage
+        self.currentPage = currentPage
+        self.totalPages = totalPages
+        self.totalCandidates = totalCandidates
+        self.showCodeHints = showCodeHints
+    }
+}
+
+/// Outcome of processing a single key event.
+public struct EngineEffect: Equatable {
+    public var commitText: String?
+    public var preeditText: String
+    public var beep: Bool
+    public var candidatePresentation: CandidatePresentation?
+    public var hudMessage: String?
+
+    public init(
+        commitText: String? = nil,
+        preeditText: String = "",
+        beep: Bool = false,
+        candidatePresentation: CandidatePresentation? = nil,
+        hudMessage: String? = nil
+    ) {
+        self.commitText = commitText
+        self.preeditText = preeditText
+        self.beep = beep
+        self.candidatePresentation = candidatePresentation
+        self.hudMessage = hudMessage
+    }
+}
+
+public enum EngineResult: Equatable {
+    case ignored
+    case handled(EngineEffect)
+}
+
+/// Core Microsoft Windows Cangjie 3rd Generation input method engine.
+public final class CangjieEngine {
+    public let table: CangjieTable
+    public let preferences: WinCangjiePreferences
+
+    public private(set) var inputMode: InputMode = .chinese
+    public private(set) var buffer: String = ""
+    public private(set) var candidates: [CangjieCandidate] = []
+    public private(set) var isSelectingCandidates: Bool = false
+    public private(set) var selectedIndex: Int = 0 // global index into `candidates`
+
+    private let maxCodeLength = 5
+    private var doubleQuoteOpen: Bool = true
+    private var singleQuoteOpen: Bool = true
+
+    public init(table: CangjieTable, preferences: WinCangjiePreferences = .shared) {
+        self.table = table
+        self.preferences = preferences
+    }
+
+    public var isComposing: Bool {
+        !buffer.isEmpty || isSelectingCandidates
+    }
+
+    public var currentPreedit: String {
+        CangjieKeyMap.displayRadicals(for: buffer)
+    }
+
+    /// Toggle between Chinese (Cangjie 3) and direct English input (typically via single-tap Shift).
+    public func toggleInputMode() -> EngineEffect {
+        var committed: String? = nil
+        if isSelectingCandidates, let current = currentSelectedCandidate {
+            committed = current.character
+        }
+        resetComposition()
+        inputMode = (inputMode == .chinese) ? .english : .chinese
+        return EngineEffect(
+            commitText: committed,
+            preeditText: "",
+            beep: false,
+            candidatePresentation: nil,
+            hudMessage: inputMode.hudLabel
+        )
+    }
+
+    /// Explicitly switch input mode.
+    public func setInputMode(_ mode: InputMode) -> EngineEffect {
+        guard mode != inputMode else {
+            return EngineEffect(preeditText: currentPreedit, candidatePresentation: makeCandidatePresentation())
+        }
+        return toggleInputMode()
+    }
+
+    /// Commit any pending composition (called when switching apps or clicking elsewhere).
+    public func commitPending() -> EngineEffect {
+        var committed: String? = nil
+        if isSelectingCandidates, let current = currentSelectedCandidate {
+            committed = current.character
+        } else if !buffer.isEmpty {
+            let matches = queryBuffer()
+            if let first = matches.first {
+                committed = first.character
+            }
+        }
+        resetComposition()
+        return EngineEffect(commitText: committed, preeditText: "", beep: false, candidatePresentation: nil)
+    }
+
+    /// Clear composition state without committing.
+    public func resetComposition() {
+        buffer = ""
+        candidates = []
+        isSelectingCandidates = false
+        selectedIndex = 0
+    }
+
+    /// Handle clicking a candidate by its 0-based index within the currently displayed page.
+    public func selectCandidateInCurrentPage(at indexInPage: Int) -> EngineEffect? {
+        guard isSelectingCandidates else { return nil }
+        let pageSize = preferences.candidatePageSize
+        let currentPage = selectedIndex / pageSize
+        let globalIndex = currentPage * pageSize + indexInPage
+        guard globalIndex >= 0 && globalIndex < candidates.count else { return nil }
+        let chosen = candidates[globalIndex].character
+        resetComposition()
+        return EngineEffect(commitText: chosen, preeditText: "", beep: false, candidatePresentation: nil)
+    }
+
+    /// Main key event entry point.
+    public func processKey(_ key: KeyInput) -> EngineResult {
+        // Never intercept Command shortcuts (Cmd+C, Cmd+V, Cmd+Space, etc.)
+        if key.hasCommand {
+            return .ignored
+        }
+
+        // Ctrl+Alt+punctuation or Ctrl+punctuation quick full-width punctuation (Windows habit)
+        if key.hasControl && !key.hasCommand {
+            if let quick = WindowsPunctuation.ctrlQuickPunctuation[key.characters], !isComposing {
+                return .handled(EngineEffect(commitText: quick))
+            }
+            // Let other Control shortcuts (like Ctrl+Space, Ctrl+A, Ctrl+C in Terminal) pass through
+            return .ignored
+        }
+
+        if key.hasOption {
+            return .ignored
+        }
+
+        // English direct input mode (or Caps Lock active while not composing, matching Windows ChangJie)
+        if inputMode == .english || (key.hasCapsLock && !isComposing) {
+            if preferences.fullWidthAlphanumeric,
+               let ch = key.characters.first,
+               let ascii = ch.asciiValue,
+               ascii >= 0x21 && ascii <= 0x7E {
+                return .handled(EngineEffect(commitText: WindowsPunctuation.toFullWidthCharacter(key.characters)))
+            }
+            return .ignored
+        }
+
+        // --- Chinese (Windows Cangjie 3) Mode ---
+
+        // 1. Escape cancels composition / candidate list
+        if key.keyCode == VirtualKeyCode.escape {
+            guard isComposing else { return .ignored }
+            resetComposition()
+            return .handled(EngineEffect(preeditText: "", candidatePresentation: nil))
+        }
+
+        // 2. Backspace deletes last radical (and closes candidate window if open)
+        if key.keyCode == VirtualKeyCode.backspace {
+            guard isComposing else { return .ignored }
+            if isSelectingCandidates {
+                isSelectingCandidates = false
+                candidates = []
+                selectedIndex = 0
+            }
+            if !buffer.isEmpty {
+                buffer.removeLast()
+            }
+            return .handled(EngineEffect(preeditText: currentPreedit, candidatePresentation: nil))
+        }
+
+        // 3. Space key — the heart of Microsoft Windows Cangjie 3
+        if key.keyCode == VirtualKeyCode.space {
+            return handleSpace()
+        }
+
+        // 4. Enter / Return
+        if key.keyCode == VirtualKeyCode.returnKey || key.keyCode == VirtualKeyCode.enterNumpad {
+            return handleReturn()
+        }
+
+        // 5. Navigation & paging when candidate window is open
+        if isSelectingCandidates {
+            if let navResult = handleCandidateNavigation(key) {
+                return navResult
+            }
+        }
+
+        // 6. Number keys 1–9 select candidate when candidate window is open
+        if let digit = digitValue(of: key.characters), digit >= 1 && digit <= 9 {
+            if isSelectingCandidates {
+                return handleCandidateDigitSelection(digit)
+            }
+            if !buffer.isEmpty {
+                // Classic Windows ChangJie: pressing a digit while still composing beeps
+                return .handled(EngineEffect(preeditText: currentPreedit, beep: true, candidatePresentation: nil))
+            }
+            if preferences.fullWidthAlphanumeric {
+                return .handled(EngineEffect(commitText: WindowsPunctuation.toFullWidthCharacter(key.characters)))
+            }
+            return .ignored
+        }
+
+        // 7. Cangjie radical letters (a–z) and wildcard `*`
+        if let ch = key.characters.first, key.characters.count == 1 {
+            let lower = Character(ch.lowercased())
+
+            // Uppercase letter with Shift held while idle -> output English capital directly (handy Windows/Mac hybrid!)
+            // Note: Only if Shift is actively held while pressing A-Z and not currently composing.
+            if key.hasShift && ch.isUppercase && !isComposing {
+                return .ignored
+            }
+
+            if CangjieKeyMap.isCangjieLetter(lower) {
+                return handleRadicalInput(lower)
+            }
+
+            if ch == "*" && preferences.enableWildcard {
+                return handleWildcardInput()
+            }
+        }
+
+        // 8. Punctuation when idle or composing
+        if !key.characters.isEmpty {
+            if isSelectingCandidates {
+                // Commit currently highlighted candidate + punctuation
+                let chosen = currentSelectedCandidate?.character ?? ""
+                resetComposition()
+                let punct = mappedPunctuation(for: key.characters) ?? key.characters
+                return .handled(EngineEffect(commitText: chosen + punct, preeditText: "", candidatePresentation: nil))
+            }
+            if !buffer.isEmpty {
+                // Composing: invalid key beeps
+                return .handled(EngineEffect(preeditText: currentPreedit, beep: true, candidatePresentation: nil))
+            }
+            if let punct = mappedPunctuation(for: key.characters) {
+                return .handled(EngineEffect(commitText: punct))
+            }
+        }
+
+        return .ignored
+    }
+
+    // MARK: - Private Handlers
+
+    private var currentSelectedCandidate: CangjieCandidate? {
+        guard selectedIndex >= 0 && selectedIndex < candidates.count else { return nil }
+        return candidates[selectedIndex]
+    }
+
+    private func handleRadicalInput(_ letter: Character) -> EngineResult {
+        var autoCommitted: String? = nil
+
+        // Classic Windows Cangjie 3 flow: typing the next radical while candidate list is open
+        // automatically commits the currently highlighted candidate (default #1) and begins the next char!
+        if isSelectingCandidates {
+            autoCommitted = currentSelectedCandidate?.character
+            resetComposition()
+        }
+
+        // Enforce 5-radical maximum (Windows ChangJie limit)
+        if buffer.count >= maxCodeLength {
+            return .handled(EngineEffect(
+                commitText: autoCommitted,
+                preeditText: currentPreedit,
+                beep: true,
+                candidatePresentation: nil
+            ))
+        }
+
+        buffer.append(letter)
+        return .handled(EngineEffect(
+            commitText: autoCommitted,
+            preeditText: currentPreedit,
+            beep: false,
+            candidatePresentation: nil
+        ))
+    }
+
+    private func handleWildcardInput() -> EngineResult {
+        var autoCommitted: String? = nil
+        if isSelectingCandidates {
+            autoCommitted = currentSelectedCandidate?.character
+            resetComposition()
+        }
+        if buffer.count >= maxCodeLength {
+            return .handled(EngineEffect(
+                commitText: autoCommitted,
+                preeditText: currentPreedit,
+                beep: true,
+                candidatePresentation: nil
+            ))
+        }
+        buffer.append("*")
+        return .handled(EngineEffect(
+            commitText: autoCommitted,
+            preeditText: currentPreedit,
+            beep: false,
+            candidatePresentation: nil
+        ))
+    }
+
+    private func handleSpace() -> EngineResult {
+        // Empty buffer: pass through regular space (or full-width space if full-width alphanumeric enabled)
+        if !isComposing {
+            if preferences.fullWidthAlphanumeric {
+                return .handled(EngineEffect(commitText: "\u{3000}"))
+            }
+            return .ignored
+        }
+
+        // If candidate window is already open:
+        if isSelectingCandidates {
+            let pageSize = preferences.candidatePageSize
+            let totalPages = max(1, (candidates.count + pageSize - 1) / pageSize)
+
+            switch preferences.spaceCandidateBehavior {
+            case .nextPage:
+                if totalPages > 1 {
+                    let currentPage = selectedIndex / pageSize
+                    let nextPage = (currentPage + 1) % totalPages
+                    selectedIndex = nextPage * pageSize
+                    return .handled(EngineEffect(
+                        preeditText: currentPreedit,
+                        beep: false,
+                        candidatePresentation: makeCandidatePresentation()
+                    ))
+                } else {
+                    let chosen = currentSelectedCandidate?.character
+                    resetComposition()
+                    return .handled(EngineEffect(commitText: chosen, preeditText: "", candidatePresentation: nil))
+                }
+
+            case .commitSelected:
+                let chosen = currentSelectedCandidate?.character
+                resetComposition()
+                return .handled(EngineEffect(commitText: chosen, preeditText: "", candidatePresentation: nil))
+            }
+        }
+
+        // Special case: bare "*" + Space outputs literal asterisk
+        if buffer == "*" {
+            resetComposition()
+            let out = (preferences.punctuationMode == .fullWidth) ? "＊" : "*"
+            return .handled(EngineEffect(commitText: out, preeditText: "", candidatePresentation: nil))
+        }
+
+        // Look up candidates for current buffer
+        let matches = queryBuffer()
+        if matches.isEmpty {
+            // Classic Microsoft Windows ChangJie: invalid code beeps and optionally clears buffer
+            if preferences.autoClearOnInvalidCode {
+                resetComposition()
+            }
+            return .handled(EngineEffect(preeditText: currentPreedit, beep: true, candidatePresentation: nil))
+        }
+
+        if matches.count == 1 {
+            // Signature Windows ChangJie instant commit when only 1 candidate matches!
+            let chosen = matches[0].character
+            resetComposition()
+            return .handled(EngineEffect(commitText: chosen, preeditText: "", beep: false, candidatePresentation: nil))
+        }
+
+        // Multiple candidates -> open floating candidate window
+        candidates = matches
+        selectedIndex = 0
+        isSelectingCandidates = true
+        return .handled(EngineEffect(
+            preeditText: currentPreedit,
+            beep: false,
+            candidatePresentation: makeCandidatePresentation()
+        ))
+    }
+
+    private func handleReturn() -> EngineResult {
+        guard isComposing else { return .ignored }
+
+        if isSelectingCandidates {
+            let chosen = currentSelectedCandidate?.character
+            resetComposition()
+            return .handled(EngineEffect(commitText: chosen, preeditText: "", candidatePresentation: nil))
+        }
+
+        // While composing without candidate list: commit exact first match if valid, else commit raw buffer or beep
+        let matches = queryBuffer()
+        if let first = matches.first {
+            resetComposition()
+            return .handled(EngineEffect(commitText: first.character, preeditText: "", candidatePresentation: nil))
+        } else {
+            let raw = buffer
+            resetComposition()
+            return .handled(EngineEffect(commitText: raw, preeditText: "", beep: false, candidatePresentation: nil))
+        }
+    }
+
+    private func handleCandidateDigitSelection(_ digit: Int) -> EngineResult {
+        let pageSize = preferences.candidatePageSize
+        let currentPage = selectedIndex / pageSize
+        let targetIndex = currentPage * pageSize + (digit - 1)
+
+        guard targetIndex < candidates.count else {
+            return .handled(EngineEffect(
+                preeditText: currentPreedit,
+                beep: true,
+                candidatePresentation: makeCandidatePresentation()
+            ))
+        }
+
+        let chosen = candidates[targetIndex].character
+        resetComposition()
+        return .handled(EngineEffect(commitText: chosen, preeditText: "", beep: false, candidatePresentation: nil))
+    }
+
+    private func handleCandidateNavigation(_ key: KeyInput) -> EngineResult? {
+        let pageSize = preferences.candidatePageSize
+        let total = candidates.count
+        guard total > 0 else { return nil }
+        let totalPages = max(1, (total + pageSize - 1) / pageSize)
+        let currentPage = selectedIndex / pageSize
+
+        switch key.keyCode {
+        case VirtualKeyCode.rightArrow, VirtualKeyCode.downArrow:
+            selectedIndex = (selectedIndex + 1) % total
+            return .handled(EngineEffect(preeditText: currentPreedit, candidatePresentation: makeCandidatePresentation()))
+
+        case VirtualKeyCode.leftArrow, VirtualKeyCode.upArrow:
+            selectedIndex = (selectedIndex - 1 + total) % total
+            return .handled(EngineEffect(preeditText: currentPreedit, candidatePresentation: makeCandidatePresentation()))
+
+        case VirtualKeyCode.pageDown:
+            let nextPage = (currentPage + 1) % totalPages
+            selectedIndex = nextPage * pageSize
+            return .handled(EngineEffect(preeditText: currentPreedit, candidatePresentation: makeCandidatePresentation()))
+
+        case VirtualKeyCode.pageUp:
+            let prevPage = (currentPage - 1 + totalPages) % totalPages
+            selectedIndex = prevPage * pageSize
+            return .handled(EngineEffect(preeditText: currentPreedit, candidatePresentation: makeCandidatePresentation()))
+
+        default:
+            break
+        }
+
+        // Classic Windows & Mac paging shortcuts while candidate window is open:
+        // '>' / '=' / '.' -> next page; '<' / '-' / ',' -> prev page
+        switch key.characters {
+        case ">", "=", ".":
+            let nextPage = (currentPage + 1) % totalPages
+            selectedIndex = nextPage * pageSize
+            return .handled(EngineEffect(preeditText: currentPreedit, candidatePresentation: makeCandidatePresentation()))
+        case "<", "-", ",":
+            let prevPage = (currentPage - 1 + totalPages) % totalPages
+            selectedIndex = prevPage * pageSize
+            return .handled(EngineEffect(preeditText: currentPreedit, candidatePresentation: makeCandidatePresentation()))
+        default:
+            return nil
+        }
+    }
+
+    private func queryBuffer() -> [CangjieCandidate] {
+        let maxTier = preferences.characterSetMode.rawValue
+        let isWildcard = isWildcardBuffer(buffer)
+        if isWildcard && preferences.enableWildcard {
+            return table.lookupWildcard(pattern: buffer, maxTier: maxTier)
+        }
+        return table.lookup(code: buffer, maxTier: maxTier)
+    }
+
+    private func isWildcardBuffer(_ code: String) -> Bool {
+        if code.contains("*") { return true }
+        // `zx...` is Windows full-width punctuation, not wildcard;
+        // any other `z` acts as a single-radical wildcard (matching macOS & modern CJ users).
+        if code.contains("z") && !code.hasPrefix("zx") {
+            return true
+        }
+        return false
+    }
+
+    private func makeCandidatePresentation() -> CandidatePresentation? {
+        guard isSelectingCandidates, !candidates.isEmpty else { return nil }
+        let pageSize = preferences.candidatePageSize
+        let totalPages = max(1, (candidates.count + pageSize - 1) / pageSize)
+        let currentPage = selectedIndex / pageSize
+        let start = currentPage * pageSize
+        let end = min(start + pageSize, candidates.count)
+        let pageSlice = Array(candidates[start..<end])
+        let idxInPage = selectedIndex - start
+
+        return CandidatePresentation(
+            radicals: currentPreedit,
+            rawCode: buffer,
+            isWildcard: isWildcardBuffer(buffer),
+            pageCandidates: pageSlice,
+            selectedIndexInPage: idxInPage,
+            currentPage: currentPage,
+            totalPages: totalPages,
+            totalCandidates: candidates.count,
+            showCodeHints: preferences.showCodeHint && isWildcardBuffer(buffer)
+        )
+    }
+
+    private func digitValue(of str: String) -> Int? {
+        guard str.count == 1, let ch = str.first, ch >= "0" && ch <= "9" else { return nil }
+        return Int(String(ch))
+    }
+
+    private func mappedPunctuation(for str: String) -> String? {
+        guard preferences.punctuationMode == .fullWidth else { return nil }
+        if str == "\"" {
+            let out = doubleQuoteOpen ? "「" : "」"
+            doubleQuoteOpen.toggle()
+            return out
+        }
+        if str == "'" {
+            let out = singleQuoteOpen ? "『" : "』"
+            singleQuoteOpen.toggle()
+            return out
+        }
+        return WindowsPunctuation.directFullWidth[str]
+    }
+}
