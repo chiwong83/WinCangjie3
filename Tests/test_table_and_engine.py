@@ -172,7 +172,7 @@ def test_info_plist():
     with open(PLIST_PATH, "rb") as f:
         plist = plistlib.load(f)
     assert plist["CFBundleIdentifier"] == "com.wincangjie3.inputmethod.WinCangjie3"
-    assert plist["CFBundleShortVersionString"] == "1.1.0"
+    assert plist["CFBundleShortVersionString"] == "1.1.1"
     assert plist["InputMethodConnectionName"] == "WinCangjie3_1_Connection"
     assert plist["InputMethodServerControllerClass"] == "WinCangjie3Controller"
     assert plist["LSBackgroundOnly"] is True
@@ -204,6 +204,9 @@ def test_scripts_and_swift_consistency():
 
     assert "@objc(WinCangjie3Controller)" in ctrl_src
     assert 'static let connectionName = "WinCangjie3_1_Connection"' in del_src
+    # Regression guard: IMKInputController passes NSDictionary as sender, NEVER NSMenuItem!
+    assert "_ sender: NSMenuItem)" not in ctrl_src, "IMK menu handlers must take Any?, not NSMenuItem!"
+    assert ".submenu =" not in ctrl_src, "Avoid nested IMK submenus due to macOS TextInputMenuAgent bug!"
 
     for dirpath, _, filenames in os.walk(ROOT):
         for fn in filenames:

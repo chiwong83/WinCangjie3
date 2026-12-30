@@ -206,129 +206,160 @@ final class WinCangjie3Controller: IMKInputController {
         let modeTitle = (engine.inputMode == .chinese)
             ? "目前模式：中文（倉頡三代）— 切換至英文"
             : "目前模式：英文 — 切換至中文（倉頡三代）"
-        let modeItem = NSMenuItem(title: modeTitle, action: #selector(menuToggleInputMode(_:)), keyEquivalent: "")
-        modeItem.target = self
-        menu.addItem(modeItem)
+        menu.addItem(makeMenuItem(title: modeTitle, action: #selector(menuToggleInputMode(_:))))
 
         // Punctuation mode toggle
         let punctTitle = (prefs.punctuationMode == .fullWidth)
             ? "標點符號：全形（，。；：）"
             : "標點符號：半形（, . ; :）"
-        let punctItem = NSMenuItem(title: punctTitle, action: #selector(menuTogglePunctuation(_:)), keyEquivalent: "")
-        punctItem.target = self
-        punctItem.state = (prefs.punctuationMode == .fullWidth) ? .on : .off
-        menu.addItem(punctItem)
+        menu.addItem(makeMenuItem(
+            title: punctTitle,
+            action: #selector(menuTogglePunctuation(_:)),
+            checked: prefs.punctuationMode == .fullWidth
+        ))
 
         menu.addItem(.separator())
 
-        // Character set tier submenu
-        let charsetItem = NSMenuItem(title: "字集範圍", action: nil, keyEquivalent: "")
-        let charsetSubmenu = NSMenu(title: "字集範圍")
-        for mode in CharacterSetMode.allCases {
-            let item = NSMenuItem(title: mode.displayName, action: #selector(menuSelectCharset(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = mode.rawValue
-            item.state = (prefs.characterSetMode == mode) ? .on : .off
-            charsetSubmenu.addItem(item)
-        }
-        charsetItem.submenu = charsetSubmenu
-        menu.addItem(charsetItem)
+        // Candidate window orientation (flat top-level items — immune to macOS IMK submenu IPC bug)
+        let orientHeader = NSMenuItem(title: "候選視窗排列", action: nil, keyEquivalent: "")
+        orientHeader.isEnabled = false
+        menu.addItem(orientHeader)
+        menu.addItem(makeMenuItem(
+            title: "  橫排（微軟經典）",
+            action: #selector(menuSelectOrientHorizontal(_:)),
+            checked: prefs.candidateOrientation == .horizontal
+        ))
+        menu.addItem(makeMenuItem(
+            title: "  直排",
+            action: #selector(menuSelectOrientVertical(_:)),
+            checked: prefs.candidateOrientation == .vertical
+        ))
 
-        // Candidate sort order submenu (Win 11 frequency vs Classic Big5)
-        let sortItem = NSMenuItem(title: "候選字排序方式", action: nil, keyEquivalent: "")
-        let sortSubmenu = NSMenu(title: "候選字排序方式")
-        for order in CandidateSortOrder.allCases {
-            let item = NSMenuItem(title: order.displayName, action: #selector(menuSelectSortOrder(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = order.rawValue
-            item.state = (prefs.candidateSortOrder == order) ? .on : .off
-            sortSubmenu.addItem(item)
-        }
-        sortItem.submenu = sortSubmenu
-        menu.addItem(sortItem)
+        menu.addItem(.separator())
 
-        // Orientation submenu
-        let orientItem = NSMenuItem(title: "候選視窗排列", action: nil, keyEquivalent: "")
-        let orientSubmenu = NSMenu(title: "候選視窗排列")
-        let horiz = NSMenuItem(title: "橫排（微軟經典）", action: #selector(menuSelectOrientation(_:)), keyEquivalent: "")
-        horiz.target = self
-        horiz.tag = CandidateOrientation.horizontal.rawValue
-        horiz.state = (prefs.candidateOrientation == .horizontal) ? .on : .off
-        let vert = NSMenuItem(title: "直排", action: #selector(menuSelectOrientation(_:)), keyEquivalent: "")
-        vert.target = self
-        vert.tag = CandidateOrientation.vertical.rawValue
-        vert.state = (prefs.candidateOrientation == .vertical) ? .on : .off
-        orientSubmenu.addItem(horiz)
-        orientSubmenu.addItem(vert)
-        orientItem.submenu = orientSubmenu
-        menu.addItem(orientItem)
+        // Candidate sort order (flat top-level items)
+        let sortHeader = NSMenuItem(title: "候選字排序方式", action: nil, keyEquivalent: "")
+        sortHeader.isEnabled = false
+        menu.addItem(sortHeader)
+        menu.addItem(makeMenuItem(
+            title: "  " + CandidateSortOrder.win11Frequency.displayName,
+            action: #selector(menuSelectSortWin11(_:)),
+            checked: prefs.candidateSortOrder == .win11Frequency
+        ))
+        menu.addItem(makeMenuItem(
+            title: "  " + CandidateSortOrder.classicBig5.displayName,
+            action: #selector(menuSelectSortClassicBig5(_:)),
+            checked: prefs.candidateSortOrder == .classicBig5
+        ))
+
+        menu.addItem(.separator())
+
+        // Character set tier (flat top-level items)
+        let charsetHeader = NSMenuItem(title: "字集範圍", action: nil, keyEquivalent: "")
+        charsetHeader.isEnabled = false
+        menu.addItem(charsetHeader)
+        menu.addItem(makeMenuItem(
+            title: "  " + CharacterSetMode.big5AndHKSCS.displayName,
+            action: #selector(menuSelectCharsetBig5HKSCS(_:)),
+            checked: prefs.characterSetMode == .big5AndHKSCS
+        ))
+        menu.addItem(makeMenuItem(
+            title: "  " + CharacterSetMode.classicBig5.displayName,
+            action: #selector(menuSelectCharsetClassicBig5(_:)),
+            checked: prefs.characterSetMode == .classicBig5
+        ))
+        menu.addItem(makeMenuItem(
+            title: "  " + CharacterSetMode.extendedUnicode.displayName,
+            action: #selector(menuSelectCharsetExtended(_:)),
+            checked: prefs.characterSetMode == .extendedUnicode
+        ))
 
         menu.addItem(.separator())
 
         // Windows 11-style dynamic frequency learning
-        let learnItem = NSMenuItem(
+        menu.addItem(makeMenuItem(
             title: "動態調整常用字排序（自動記憶選字習慣）",
             action: #selector(menuToggleDynamicLearning(_:)),
-            keyEquivalent: ""
-        )
-        learnItem.target = self
-        learnItem.state = prefs.dynamicFrequencyLearning ? .on : .off
-        menu.addItem(learnItem)
-
-        let resetLearnItem = NSMenuItem(
+            checked: prefs.dynamicFrequencyLearning
+        ))
+        menu.addItem(makeMenuItem(
             title: "重設個人常用字學習紀錄",
-            action: #selector(menuResetUserFrequency(_:)),
-            keyEquivalent: ""
-        )
-        resetLearnItem.target = self
-        menu.addItem(resetLearnItem)
+            action: #selector(menuResetUserFrequency(_:))
+        ))
 
         menu.addItem(.separator())
 
         // Windows-style preferences toggles
-        let shiftItem = NSMenuItem(title: "單按 Shift 鍵切換中／英", action: #selector(menuToggleShiftSwitch(_:)), keyEquivalent: "")
-        shiftItem.target = self
-        shiftItem.state = prefs.shiftToggleEnglish ? .on : .off
-        menu.addItem(shiftItem)
-
-        let spaceItem = NSMenuItem(title: "候選清單按空白鍵翻頁（關閉則直接選取）", action: #selector(menuToggleSpaceBehavior(_:)), keyEquivalent: "")
-        spaceItem.target = self
-        spaceItem.state = (prefs.spaceCandidateBehavior == .nextPage) ? .on : .off
-        menu.addItem(spaceItem)
-
-        let clearInvalidItem = NSMenuItem(title: "無效碼按空白鍵自動清除（微軟行為）", action: #selector(menuToggleAutoClear(_:)), keyEquivalent: "")
-        clearInvalidItem.target = self
-        clearInvalidItem.state = prefs.autoClearOnInvalidCode ? .on : .off
-        menu.addItem(clearInvalidItem)
-
-        let wildcardItem = NSMenuItem(title: "啟用萬用字元查詢（* 或 z）", action: #selector(menuToggleWildcard(_:)), keyEquivalent: "")
-        wildcardItem.target = self
-        wildcardItem.state = prefs.enableWildcard ? .on : .off
-        menu.addItem(wildcardItem)
-
-        let hintItem = NSMenuItem(title: "萬用查詢時顯示倉頡碼提示", action: #selector(menuToggleCodeHint(_:)), keyEquivalent: "")
-        hintItem.target = self
-        hintItem.state = prefs.showCodeHint ? .on : .off
-        menu.addItem(hintItem)
+        menu.addItem(makeMenuItem(
+            title: "單按 Shift 鍵切換中／英",
+            action: #selector(menuToggleShiftSwitch(_:)),
+            checked: prefs.shiftToggleEnglish
+        ))
+        menu.addItem(makeMenuItem(
+            title: "候選清單按空白鍵翻頁（關閉則直接選取）",
+            action: #selector(menuToggleSpaceBehavior(_:)),
+            checked: prefs.spaceCandidateBehavior == .nextPage
+        ))
+        menu.addItem(makeMenuItem(
+            title: "無效碼按空白鍵自動清除（微軟行為）",
+            action: #selector(menuToggleAutoClear(_:)),
+            checked: prefs.autoClearOnInvalidCode
+        ))
+        menu.addItem(makeMenuItem(
+            title: "啟用萬用字元查詢（* 或 z）",
+            action: #selector(menuToggleWildcard(_:)),
+            checked: prefs.enableWildcard
+        ))
+        menu.addItem(makeMenuItem(
+            title: "萬用查詢時顯示倉頡碼提示",
+            action: #selector(menuToggleCodeHint(_:)),
+            checked: prefs.showCodeHint
+        ))
 
         menu.addItem(.separator())
 
-        let aboutItem = NSMenuItem(
-            title: "關於微軟倉頡三代 (WinCangjie3 v1.1)",
-            action: #selector(menuShowAbout(_:)),
-            keyEquivalent: ""
-        )
-        aboutItem.target = self
-        menu.addItem(aboutItem)
+        menu.addItem(makeMenuItem(
+            title: "關於微軟倉頡三代 (WinCangjie3 v1.1.1)",
+            action: #selector(menuShowAbout(_:))
+        ))
 
         return menu
     }
 
+    private func makeMenuItem(title: String, action: Selector, checked: Bool = false) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.state = checked ? .on : .off
+        return item
+    }
+
+    private func resolveClient(from sender: Any?) -> IMKTextInput? {
+        if let dict = sender as? [AnyHashable: Any],
+           let imkClient = dict["IMKCommandClient"] as? IMKTextInput {
+            return imkClient
+        }
+        return currentClient as? IMKTextInput
+    }
+
+    private func showMenuFeedback(_ message: String, sender: Any?) {
+        let rect: NSRect
+        if let client = resolveClient(from: sender) {
+            rect = queryCursorRect(from: client)
+        } else {
+            let mouse = NSEvent.mouseLocation
+            rect = NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
+        }
+        ModeIndicatorHUD.shared.show(message: message, near: rect)
+    }
+
     // MARK: - Menu Actions
+    // Note: InputMethodKit invokes menu selectors with `sender` set to an NSDictionary
+    // (kIMKCommandMenuItemName / kIMKCommandClientName), NOT NSMenuItem.
+    // All handlers take `Any?` and use dedicated selectors to avoid IMK IPC / type-cast failures.
 
     @objc private func menuToggleInputMode(_ sender: Any?) {
         let effect = engine.toggleInputMode()
-        if let client = currentClient as? IMKTextInput {
+        if let client = resolveClient(from: sender) {
             apply(effect: effect, to: client)
         }
     }
@@ -336,40 +367,53 @@ final class WinCangjie3Controller: IMKInputController {
     @objc private func menuTogglePunctuation(_ sender: Any?) {
         let prefs = engine.preferences
         prefs.punctuationMode = (prefs.punctuationMode == .fullWidth) ? .halfWidth : .fullWidth
-        if let client = currentClient as? IMKTextInput {
-            let rect = queryCursorRect(from: client)
-            ModeIndicatorHUD.shared.show(message: prefs.punctuationMode.displayName, near: rect)
-        }
+        showMenuFeedback(prefs.punctuationMode.displayName, sender: sender)
     }
 
-    @objc private func menuSelectCharset(_ sender: NSMenuItem) {
-        if let mode = CharacterSetMode(rawValue: sender.tag) {
-            engine.preferences.characterSetMode = mode
-        }
+    @objc private func menuSelectOrientHorizontal(_ sender: Any?) {
+        engine.preferences.candidateOrientation = .horizontal
+        showMenuFeedback("候選視窗：橫排", sender: sender)
     }
 
-    @objc private func menuSelectSortOrder(_ sender: NSMenuItem) {
-        if let order = CandidateSortOrder(rawValue: sender.tag) {
-            engine.preferences.candidateSortOrder = order
-        }
+    @objc private func menuSelectOrientVertical(_ sender: Any?) {
+        engine.preferences.candidateOrientation = .vertical
+        showMenuFeedback("候選視窗：直排", sender: sender)
     }
 
-    @objc private func menuSelectOrientation(_ sender: NSMenuItem) {
-        if let orient = CandidateOrientation(rawValue: sender.tag) {
-            engine.preferences.candidateOrientation = orient
-        }
+    @objc private func menuSelectSortWin11(_ sender: Any?) {
+        engine.preferences.candidateSortOrder = .win11Frequency
+        showMenuFeedback("排序：微軟 Win 11 常用字頻", sender: sender)
+    }
+
+    @objc private func menuSelectSortClassicBig5(_ sender: Any?) {
+        engine.preferences.candidateSortOrder = .classicBig5
+        showMenuFeedback("排序：傳統 Big5 固定排序", sender: sender)
+    }
+
+    @objc private func menuSelectCharsetBig5HKSCS(_ sender: Any?) {
+        engine.preferences.characterSetMode = .big5AndHKSCS
+        showMenuFeedback("字集：繁體 Big5 + 香港常用字", sender: sender)
+    }
+
+    @objc private func menuSelectCharsetClassicBig5(_ sender: Any?) {
+        engine.preferences.characterSetMode = .classicBig5
+        showMenuFeedback("字集：純微軟 Big5 經典字集", sender: sender)
+    }
+
+    @objc private func menuSelectCharsetExtended(_ sender: Any?) {
+        engine.preferences.characterSetMode = .extendedUnicode
+        showMenuFeedback("字集：大字集（Unicode 擴展）", sender: sender)
     }
 
     @objc private func menuToggleDynamicLearning(_ sender: Any?) {
         engine.preferences.dynamicFrequencyLearning.toggle()
+        let msg = engine.preferences.dynamicFrequencyLearning ? "動態常用字學習：開啟" : "動態常用字學習：關閉"
+        showMenuFeedback(msg, sender: sender)
     }
 
     @objc private func menuResetUserFrequency(_ sender: Any?) {
         engine.userFrequency.reset()
-        if let client = currentClient as? IMKTextInput {
-            let rect = queryCursorRect(from: client)
-            ModeIndicatorHUD.shared.show(message: "已重設個人常用字紀錄", near: rect)
-        }
+        showMenuFeedback("已重設個人常用字紀錄", sender: sender)
     }
 
     @objc private func menuToggleShiftSwitch(_ sender: Any?) {
@@ -397,9 +441,10 @@ final class WinCangjie3Controller: IMKInputController {
         let alert = NSAlert()
         alert.messageText = "微軟倉頡三代 (WinCangjie3)"
         alert.informativeText = """
-        版本：1.1.0
+        版本：1.1.1
         詞庫條目：\(AppDelegate.sharedTable.totalEntries) 筆（Big5 + HKSCS 香港字 + Unicode 擴展）
         排序模式：\(engine.preferences.candidateSortOrder.displayName)
+        視窗排列：\(engine.preferences.candidateOrientation == .horizontal ? "橫排" : "直排")
         已學習字碼：\(engine.userFrequency.learnedCodeCount) 組
 
         快捷操作：
