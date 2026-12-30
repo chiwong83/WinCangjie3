@@ -68,6 +68,22 @@ public enum SpaceCandidateBehavior: Int {
     case commitSelected = 1
 }
 
+public enum CandidateSortOrder: Int, CaseIterable {
+    /// Windows 11 style: order colliding candidates by Traditional Chinese (HK/TW) common usage frequency.
+    case win11Frequency = 0
+    /// Classic Big5 fixed stroke-order position (legacy Windows XP/7 compatibility).
+    case classicBig5 = 1
+
+    public var displayName: String {
+        switch self {
+        case .win11Frequency:
+            return "微軟 Win 11 常用字頻排序（預設）"
+        case .classicBig5:
+            return "傳統 Big5 固定排序（舊版相容）"
+        }
+    }
+}
+
 /// Persistent user preferences backed by UserDefaults.
 public final class WinCangjiePreferences {
     public static let shared = WinCangjiePreferences()
@@ -85,6 +101,8 @@ public final class WinCangjiePreferences {
         static let candidateOrientation = "WinCangjie3.candidateOrientation"
         static let candidatePageSize = "WinCangjie3.candidatePageSize"
         static let fullWidthAlphanumeric = "WinCangjie3.fullWidthAlphanumeric"
+        static let candidateSortOrder = "WinCangjie3.candidateSortOrder"
+        static let dynamicFrequencyLearning = "WinCangjie3.dynamicFrequencyLearning"
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -103,7 +121,9 @@ public final class WinCangjiePreferences {
             Keys.showCodeHint: true,
             Keys.candidateOrientation: CandidateOrientation.horizontal.rawValue,
             Keys.candidatePageSize: 9,
-            Keys.fullWidthAlphanumeric: false
+            Keys.fullWidthAlphanumeric: false,
+            Keys.candidateSortOrder: CandidateSortOrder.win11Frequency.rawValue,
+            Keys.dynamicFrequencyLearning: true
         ])
     }
 
@@ -160,5 +180,15 @@ public final class WinCangjiePreferences {
     public var fullWidthAlphanumeric: Bool {
         get { defaults.bool(forKey: Keys.fullWidthAlphanumeric) }
         set { defaults.set(newValue, forKey: Keys.fullWidthAlphanumeric) }
+    }
+
+    public var candidateSortOrder: CandidateSortOrder {
+        get { CandidateSortOrder(rawValue: defaults.integer(forKey: Keys.candidateSortOrder)) ?? .win11Frequency }
+        set { defaults.set(newValue.rawValue, forKey: Keys.candidateSortOrder) }
+    }
+
+    public var dynamicFrequencyLearning: Bool {
+        get { defaults.bool(forKey: Keys.dynamicFrequencyLearning) }
+        set { defaults.set(newValue, forKey: Keys.dynamicFrequencyLearning) }
     }
 }

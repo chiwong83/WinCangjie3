@@ -5,11 +5,13 @@ public struct CangjieCandidate: Equatable {
     public let character: String
     public let code: String
     public let tier: Int
+    public let frequency: Int
 
-    public init(character: String, code: String, tier: Int) {
+    public init(character: String, code: String, tier: Int, frequency: Int = 0) {
         self.character = character
         self.code = code
         self.tier = tier
+        self.frequency = frequency
     }
 
     public var displayCode: String {
@@ -19,7 +21,7 @@ public struct CangjieCandidate: Equatable {
 
 /// Fast in-memory Microsoft Windows Cangjie 3rd Generation dictionary.
 public final class CangjieTable {
-    /// Exact code -> ordered candidates (tier 0 first, preserving Windows Big5 order).
+    /// Exact code -> entries in deterministic Classic Big5 order.
     private var exactMap: [String: [CangjieCandidate]] = [:]
 
     /// All unique codes sorted lexicographically for wildcard queries.
@@ -38,7 +40,7 @@ public final class CangjieTable {
         load(tsvContent: content)
     }
 
-    /// Parse TSV content (`code\tchar\ttier`).
+    /// Parse TSV content (`code\tchar\ttier[\tfreq]`).
     public func load(tsvContent: String) {
         var map: [String: [CangjieCandidate]] = [:]
         var rev: [String: [String]] = [:]
@@ -48,14 +50,15 @@ public final class CangjieTable {
         var count = 0
         tsvContent.enumerateLines { line, _ in
             guard !line.isEmpty, !line.hasPrefix("#") else { return }
-            let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            let parts = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false)
             guard parts.count >= 2 else { return }
 
             let code = String(parts[0])
             let char = String(parts[1])
             let tier = parts.count >= 3 ? (Int(parts[2]) ?? 0) : 0
+            let freq = parts.count >= 4 ? (Int(parts[3]) ?? 0) : 0
 
-            let candidate = CangjieCandidate(character: char, code: code, tier: tier)
+            let candidate = CangjieCandidate(character: char, code: code, tier: tier, frequency: freq)
             map[code, default: []].append(candidate)
             rev[char, default: []].append(code)
             count += 1
@@ -67,26 +70,68 @@ public final class CangjieTable {
         self.totalEntries = count
     }
 
-    /// Exact lookup for a Cangjie 3 code filtered by `maxTier`.
-    public func lookup(code: String, maxTier: Int) -> [CangjieCandidate] {
-        guard let entries = exactMap[code.lowercased()] else { return [] }
-        return entries.filter { $0.tier <= maxTier }
+    /// Exact lookup for a Cangjie 3 code filtered by `maxTier`, sorted by Windows 11 frequency
+    /// or Classic Big5 order, with optional Windows 11-style dynamic user frequency promotion.
+    public func lookup(
+        code: String,
+        maxTier: Int,
+        sortOrder: CandidateSortOrder = .win11Frequency,
+        userFrequency: UserFrequencyStore? = nil
+    ) -> [CangjieCandidate] {
+        let lower = code.lowercased()
+        guard let entries = exactMap[lower] else { return [] }
+        let filtered = entries.filter { $0.tier <= maxTier }
+        guard filtered.count > 1 else { return filtered }
+
+        // Preserve original Big5 index for deterministic tie-breaking
+        let indexed = filtered.enumerated().map { ($0.offset, $0.element) }
+        let sorted = indexed.sorted { lhs, rhs in
+            let (li, a) = lhs
+            let (ri, b) = rhs
+
+            // 1. Dynamic user frequency learning (Windows 11 style)
+            if let uf = userFrequency {
+                let ua = uf.entry(for: lower, character: a.character)
+                let ub = uf.entry(for: lower, character: b.character)
+                let ca = ua?.count ?? 0
+                let cb = ub?.count ?? 0
+                if ca != cb {
+                    return ca > cb
+                }
+                let sa = ua?.lastUsedSeq ?? 0
+                let sb = ub?.lastUsedSeq ?? 0
+                if sa != sb {
+                    return sa > sb
+                }
+            }
+
+            // 2. Character set tier (Big5 tier 0 before HKSCS tier 1 before Extended tier 2)
+            if a.tier != b.tier {
+                return a.tier < b.tier
+            }
+
+            // 3. Base sort order: Win 11 corpus frequency vs Classic Big5 fixed order
+            if sortOrder == .win11Frequency && a.frequency != b.frequency {
+                return a.frequency > b.frequency
+            }
+
+            return li < ri
+        }
+        return sorted.map(\.1)
     }
 
     /// Wildcard lookup supporting Windows ChangJie `*` (0+ radicals) and `z` (single radical wildcard,
     /// except when code starts with `zx` which is Windows full-width punctuation).
-    public func lookupWildcard(pattern: String, maxTier: Int, limit: Int = 180) -> [CangjieCandidate] {
+    public func lookupWildcard(
+        pattern: String,
+        maxTier: Int,
+        sortOrder: CandidateSortOrder = .win11Frequency,
+        limit: Int = 180
+    ) -> [CangjieCandidate] {
         let lower = pattern.lowercased()
         guard !lower.isEmpty else { return [] }
 
-        // Special case: Windows zx punctuation prefix (e.g., "zx*" or exact "zxab")
         let isPunctPrefix = lower.hasPrefix("zx")
-
-        var results: [CangjieCandidate] = []
-        var seenChars: Set<String> = []
-        results.reserveCapacity(min(limit, 64))
-
-        // Collect matching entries grouped by tier so Big5 always appears before HKSCS/Extended.
         var tierBuckets: [[CangjieCandidate]] = [[], [], []]
 
         let patChars = Array(lower)
@@ -104,7 +149,19 @@ public final class CangjieTable {
             }
         }
 
-        for bucket in tierBuckets {
+        var results: [CangjieCandidate] = []
+        var seenChars: Set<String> = []
+        results.reserveCapacity(min(limit, 64))
+
+        for var bucket in tierBuckets {
+            if sortOrder == .win11Frequency && !isPunctPrefix {
+                bucket.sort { lhs, rhs in
+                    if lhs.frequency != rhs.frequency {
+                        return lhs.frequency > rhs.frequency
+                    }
+                    return lhs.code < rhs.code
+                }
+            }
             for candidate in bucket {
                 if seenChars.insert(candidate.character).inserted {
                     results.append(candidate)

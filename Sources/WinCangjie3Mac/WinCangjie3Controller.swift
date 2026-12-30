@@ -234,6 +234,19 @@ final class WinCangjie3Controller: IMKInputController {
         charsetItem.submenu = charsetSubmenu
         menu.addItem(charsetItem)
 
+        // Candidate sort order submenu (Win 11 frequency vs Classic Big5)
+        let sortItem = NSMenuItem(title: "候選字排序方式", action: nil, keyEquivalent: "")
+        let sortSubmenu = NSMenu(title: "候選字排序方式")
+        for order in CandidateSortOrder.allCases {
+            let item = NSMenuItem(title: order.displayName, action: #selector(menuSelectSortOrder(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = order.rawValue
+            item.state = (prefs.candidateSortOrder == order) ? .on : .off
+            sortSubmenu.addItem(item)
+        }
+        sortItem.submenu = sortSubmenu
+        menu.addItem(sortItem)
+
         // Orientation submenu
         let orientItem = NSMenuItem(title: "候選視窗排列", action: nil, keyEquivalent: "")
         let orientSubmenu = NSMenu(title: "候選視窗排列")
@@ -249,6 +262,26 @@ final class WinCangjie3Controller: IMKInputController {
         orientSubmenu.addItem(vert)
         orientItem.submenu = orientSubmenu
         menu.addItem(orientItem)
+
+        menu.addItem(.separator())
+
+        // Windows 11-style dynamic frequency learning
+        let learnItem = NSMenuItem(
+            title: "動態調整常用字排序（自動記憶選字習慣）",
+            action: #selector(menuToggleDynamicLearning(_:)),
+            keyEquivalent: ""
+        )
+        learnItem.target = self
+        learnItem.state = prefs.dynamicFrequencyLearning ? .on : .off
+        menu.addItem(learnItem)
+
+        let resetLearnItem = NSMenuItem(
+            title: "重設個人常用字學習紀錄",
+            action: #selector(menuResetUserFrequency(_:)),
+            keyEquivalent: ""
+        )
+        resetLearnItem.target = self
+        menu.addItem(resetLearnItem)
 
         menu.addItem(.separator())
 
@@ -281,7 +314,7 @@ final class WinCangjie3Controller: IMKInputController {
         menu.addItem(.separator())
 
         let aboutItem = NSMenuItem(
-            title: "關於微軟倉頡三代 (WinCangjie3 v1.0)",
+            title: "關於微軟倉頡三代 (WinCangjie3 v1.1)",
             action: #selector(menuShowAbout(_:)),
             keyEquivalent: ""
         )
@@ -315,9 +348,27 @@ final class WinCangjie3Controller: IMKInputController {
         }
     }
 
+    @objc private func menuSelectSortOrder(_ sender: NSMenuItem) {
+        if let order = CandidateSortOrder(rawValue: sender.tag) {
+            engine.preferences.candidateSortOrder = order
+        }
+    }
+
     @objc private func menuSelectOrientation(_ sender: NSMenuItem) {
         if let orient = CandidateOrientation(rawValue: sender.tag) {
             engine.preferences.candidateOrientation = orient
+        }
+    }
+
+    @objc private func menuToggleDynamicLearning(_ sender: Any?) {
+        engine.preferences.dynamicFrequencyLearning.toggle()
+    }
+
+    @objc private func menuResetUserFrequency(_ sender: Any?) {
+        engine.userFrequency.reset()
+        if let client = currentClient as? IMKTextInput {
+            let rect = queryCursorRect(from: client)
+            ModeIndicatorHUD.shared.show(message: "已重設個人常用字紀錄", near: rect)
         }
     }
 
@@ -346,12 +397,14 @@ final class WinCangjie3Controller: IMKInputController {
         let alert = NSAlert()
         alert.messageText = "微軟倉頡三代 (WinCangjie3)"
         alert.informativeText = """
-        版本：1.0
-        詞庫條目：\(AppDelegate.sharedTable.totalEntries) 筆（Big5 經典 + HKSCS 香港字 + Unicode 擴展）
+        版本：1.1.0
+        詞庫條目：\(AppDelegate.sharedTable.totalEntries) 筆（Big5 + HKSCS 香港字 + Unicode 擴展）
+        排序模式：\(engine.preferences.candidateSortOrder.displayName)
+        已學習字碼：\(engine.userFrequency.learnedCodeCount) 組
 
         快捷操作：
         • 空白鍵：單字直接出字／多字開啟候選清單及翻頁
-        • 1–9 數字鍵：選取候選字
+        • 1–9 數字鍵：選取候選字（自動學習常用字排前）
         • 單按 Shift 鍵：快速切換中／英文模式
         • zx 編碼（如 zxab=，、zxad=。）：微軟標點輸入
         • * 或 z：萬用字元查詢（例：a*a、o*s）

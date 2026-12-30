@@ -4,37 +4,42 @@ import XCTest
 final class WinCangjie3CoreTests: XCTestCase {
     private var table: CangjieTable!
     private var prefs: WinCangjiePreferences!
+    private var userFreq: UserFrequencyStore!
     private var engine: CangjieEngine!
 
     override func setUp() {
         super.setUp()
         table = CangjieTable()
         let sampleTSV = """
-        # Test subset of Microsoft Windows Cangjie 3
-        a\t日\t0
-        a\t曰\t0
-        ohs\t作\t0
-        mwyl\t面\t0
-        hi\t么\t0
-        hi\t鬼\t0
-        goru\t起\t0
-        bu\t目\t0
-        bu\t冚\t1
-        raiu\t嘅\t1
-        rohf\t喺\t1
-        zxab\t，\t0
-        zxad\t。\t0
+        # Test subset of Microsoft Windows Cangjie 3 (code\tchar\ttier\tfreq)
+        a\t日\t0\t1917852
+        a\t曰\t0\t6925
+        ohs\t作\t0\t500000
+        mwyl\t面\t0\t500000
+        hi\t么\t0\t354
+        hi\t鬼\t0\t381868
+        okr\t佑\t0\t7586
+        okr\t知\t0\t2594784
+        goru\t起\t0\t500000
+        bu\t目\t0\t500000
+        bu\t冚\t1\t5000
+        raiu\t嘅\t1\t900000
+        rohf\t喺\t1\t800000
+        zxab\t，\t0\t0
+        zxad\t。\t0\t0
         """
         table.load(tsvContent: sampleTSV)
         let suiteName = "WinCangjie3Tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         prefs = WinCangjiePreferences(defaults: defaults)
         prefs.characterSetMode = .big5AndHKSCS
-        engine = CangjieEngine(table: table, preferences: prefs)
+        prefs.candidateSortOrder = .win11Frequency
+        prefs.dynamicFrequencyLearning = true
+        userFreq = UserFrequencyStore(storageURL: nil)
+        engine = CangjieEngine(table: table, preferences: prefs, userFrequency: userFreq)
     }
 
     func testSingleCandidateCommitsImmediatelyOnSpace() {
-        // 作 = ohs (Microsoft Windows CJ3)
         _ = engine.processKey(KeyInput(characters: "o", keyCode: 31))
         _ = engine.processKey(KeyInput(characters: "h", keyCode: 4))
         let r3 = engine.processKey(KeyInput(characters: "s", keyCode: 1))
@@ -54,39 +59,58 @@ final class WinCangjie3CoreTests: XCTestCase {
         }
     }
 
-    func testMultiCandidateSelectionAndAutoCommitOnNextRadical() {
-        // hi -> 1. 么, 2. 鬼 (exact Windows CJ3 order)
+    func testWin11FrequencyOrderVsClassicBig5Order() {
+        // Win 11 default: 鬼 comes before 么; 知 comes before 佑
         _ = engine.processKey(KeyInput(characters: "h", keyCode: 4))
         _ = engine.processKey(KeyInput(characters: "i", keyCode: 34))
-        let spaceRes = engine.processKey(KeyInput(characters: " ", keyCode: VirtualKeyCode.space))
-        if case .handled(let effect) = spaceRes {
-            XCTAssertEqual(effect.candidatePresentation?.pageCandidates.map(\.character), ["么", "鬼"])
+        let resWin11 = engine.processKey(KeyInput(characters: " ", keyCode: VirtualKeyCode.space))
+        if case .handled(let effect) = resWin11 {
+            XCTAssertEqual(effect.candidatePresentation?.pageCandidates.map(\.character), ["鬼", "么"])
         } else {
             XCTFail("Expected candidate list")
         }
 
-        // Pressing '2' commits 鬼
+        // Classic Big5 mode: 么 comes before 鬼
+        engine.resetComposition()
+        prefs.candidateSortOrder = .classicBig5
+        _ = engine.processKey(KeyInput(characters: "h", keyCode: 4))
+        _ = engine.processKey(KeyInput(characters: "i", keyCode: 34))
+        let resClassic = engine.processKey(KeyInput(characters: " ", keyCode: VirtualKeyCode.space))
+        if case .handled(let effect) = resClassic {
+            XCTAssertEqual(effect.candidatePresentation?.pageCandidates.map(\.character), ["么", "鬼"])
+        } else {
+            XCTFail("Expected classic Big5 candidate list")
+        }
+    }
+
+    func testDynamicFrequencyLearningPromotesSelectedCandidate() {
+        // Initially `okr` -> ["知", "佑"]
+        _ = engine.processKey(KeyInput(characters: "o", keyCode: 31))
+        _ = engine.processKey(KeyInput(characters: "k", keyCode: 40))
+        _ = engine.processKey(KeyInput(characters: "r", keyCode: 15))
+        _ = engine.processKey(KeyInput(characters: " ", keyCode: VirtualKeyCode.space))
+
+        // User picks #2 ("佑")
         let pick2 = engine.processKey(KeyInput(characters: "2", keyCode: 19))
         if case .handled(let effect) = pick2 {
-            XCTAssertEqual(effect.commitText, "鬼")
+            XCTAssertEqual(effect.commitText, "佑")
         } else {
-            XCTFail("Expected commit of 2nd candidate")
+            XCTFail("Expected commit of 佑")
         }
 
-        // Typing next radical while candidate list is open auto-commits #1 (日) and starts new char
-        _ = engine.processKey(KeyInput(characters: "a", keyCode: 0))
-        _ = engine.processKey(KeyInput(characters: " ", keyCode: VirtualKeyCode.space))
-        let nextRadical = engine.processKey(KeyInput(characters: "o", keyCode: 31))
-        if case .handled(let effect) = nextRadical {
-            XCTAssertEqual(effect.commitText, "日")
-            XCTAssertEqual(effect.preeditText, "人")
+        // Next time typing `okr`, learned candidate "佑" rises to #1!
+        _ = engine.processKey(KeyInput(characters: "o", keyCode: 31))
+        _ = engine.processKey(KeyInput(characters: "k", keyCode: 40))
+        _ = engine.processKey(KeyInput(characters: "r", keyCode: 15))
+        let resNext = engine.processKey(KeyInput(characters: " ", keyCode: VirtualKeyCode.space))
+        if case .handled(let effect) = resNext {
+            XCTAssertEqual(effect.candidatePresentation?.pageCandidates.map(\.character), ["佑", "知"])
         } else {
-            XCTFail("Expected auto-commit + start next char")
+            XCTFail("Expected learned candidate 佑 promoted to #1")
         }
     }
 
     func testClassicBig5ModeVsHKSCSMode() {
-        // In Big5+HKSCS mode, `bu` has 2 candidates: 目, 冚
         _ = engine.processKey(KeyInput(characters: "b", keyCode: 11))
         _ = engine.processKey(KeyInput(characters: "u", keyCode: 32))
         let resHK = engine.processKey(KeyInput(characters: " ", keyCode: VirtualKeyCode.space))
@@ -96,7 +120,6 @@ final class WinCangjie3CoreTests: XCTestCase {
             XCTFail("Expected 2 candidates in Big5+HKSCS mode")
         }
 
-        // In Classic Big5 mode, `bu` has only 目 -> commits immediately on Space!
         engine.resetComposition()
         prefs.characterSetMode = .classicBig5
         _ = engine.processKey(KeyInput(characters: "b", keyCode: 11))

@@ -112,6 +112,7 @@ public enum EngineResult: Equatable {
 public final class CangjieEngine {
     public let table: CangjieTable
     public let preferences: WinCangjiePreferences
+    public let userFrequency: UserFrequencyStore
 
     public private(set) var inputMode: InputMode = .chinese
     public private(set) var buffer: String = ""
@@ -123,9 +124,14 @@ public final class CangjieEngine {
     private var doubleQuoteOpen: Bool = true
     private var singleQuoteOpen: Bool = true
 
-    public init(table: CangjieTable, preferences: WinCangjiePreferences = .shared) {
+    public init(
+        table: CangjieTable,
+        preferences: WinCangjiePreferences = .shared,
+        userFrequency: UserFrequencyStore = .shared
+    ) {
         self.table = table
         self.preferences = preferences
+        self.userFrequency = userFrequency
     }
 
     public var isComposing: Bool {
@@ -141,6 +147,7 @@ public final class CangjieEngine {
         var committed: String? = nil
         if isSelectingCandidates, let current = currentSelectedCandidate {
             committed = current.character
+            recordLearnedSelection(current)
         }
         resetComposition()
         inputMode = (inputMode == .chinese) ? .english : .chinese
@@ -166,6 +173,7 @@ public final class CangjieEngine {
         var committed: String? = nil
         if isSelectingCandidates, let current = currentSelectedCandidate {
             committed = current.character
+            recordLearnedSelection(current)
         } else if !buffer.isEmpty {
             let matches = queryBuffer()
             if let first = matches.first {
@@ -191,9 +199,10 @@ public final class CangjieEngine {
         let currentPage = selectedIndex / pageSize
         let globalIndex = currentPage * pageSize + indexInPage
         guard globalIndex >= 0 && globalIndex < candidates.count else { return nil }
-        let chosen = candidates[globalIndex].character
+        let candidate = candidates[globalIndex]
+        recordLearnedSelection(candidate)
         resetComposition()
-        return EngineEffect(commitText: chosen, preeditText: "", beep: false, candidatePresentation: nil)
+        return EngineEffect(commitText: candidate.character, preeditText: "", beep: false, candidatePresentation: nil)
     }
 
     /// Main key event entry point.
@@ -305,6 +314,9 @@ public final class CangjieEngine {
         if !key.characters.isEmpty {
             if isSelectingCandidates {
                 // Commit currently highlighted candidate + punctuation
+                if let current = currentSelectedCandidate {
+                    recordLearnedSelection(current)
+                }
                 let chosen = currentSelectedCandidate?.character ?? ""
                 resetComposition()
                 let punct = mappedPunctuation(for: key.characters) ?? key.characters
@@ -329,13 +341,21 @@ public final class CangjieEngine {
         return candidates[selectedIndex]
     }
 
+    private func recordLearnedSelection(_ candidate: CangjieCandidate) {
+        guard preferences.dynamicFrequencyLearning, candidates.count > 1 else { return }
+        userFrequency.recordSelection(code: candidate.code, character: candidate.character)
+    }
+
     private func handleRadicalInput(_ letter: Character) -> EngineResult {
         var autoCommitted: String? = nil
 
         // Classic Windows Cangjie 3 flow: typing the next radical while candidate list is open
         // automatically commits the currently highlighted candidate (default #1) and begins the next char!
         if isSelectingCandidates {
-            autoCommitted = currentSelectedCandidate?.character
+            if let current = currentSelectedCandidate {
+                autoCommitted = current.character
+                recordLearnedSelection(current)
+            }
             resetComposition()
         }
 
@@ -361,7 +381,10 @@ public final class CangjieEngine {
     private func handleWildcardInput() -> EngineResult {
         var autoCommitted: String? = nil
         if isSelectingCandidates {
-            autoCommitted = currentSelectedCandidate?.character
+            if let current = currentSelectedCandidate {
+                autoCommitted = current.character
+                recordLearnedSelection(current)
+            }
             resetComposition()
         }
         if buffer.count >= maxCodeLength {
@@ -407,12 +430,18 @@ public final class CangjieEngine {
                         candidatePresentation: makeCandidatePresentation()
                     ))
                 } else {
+                    if let current = currentSelectedCandidate {
+                        recordLearnedSelection(current)
+                    }
                     let chosen = currentSelectedCandidate?.character
                     resetComposition()
                     return .handled(EngineEffect(commitText: chosen, preeditText: "", candidatePresentation: nil))
                 }
 
             case .commitSelected:
+                if let current = currentSelectedCandidate {
+                    recordLearnedSelection(current)
+                }
                 let chosen = currentSelectedCandidate?.character
                 resetComposition()
                 return .handled(EngineEffect(commitText: chosen, preeditText: "", candidatePresentation: nil))
@@ -458,12 +487,15 @@ public final class CangjieEngine {
         guard isComposing else { return .ignored }
 
         if isSelectingCandidates {
+            if let current = currentSelectedCandidate {
+                recordLearnedSelection(current)
+            }
             let chosen = currentSelectedCandidate?.character
             resetComposition()
             return .handled(EngineEffect(commitText: chosen, preeditText: "", candidatePresentation: nil))
         }
 
-        // While composing without candidate list: commit exact first match if valid, else commit raw buffer or beep
+        // While composing without candidate list: commit exact first match if valid, else commit raw buffer
         let matches = queryBuffer()
         if let first = matches.first {
             resetComposition()
@@ -488,9 +520,10 @@ public final class CangjieEngine {
             ))
         }
 
-        let chosen = candidates[targetIndex].character
+        let candidate = candidates[targetIndex]
+        recordLearnedSelection(candidate)
         resetComposition()
-        return .handled(EngineEffect(commitText: chosen, preeditText: "", beep: false, candidatePresentation: nil))
+        return .handled(EngineEffect(commitText: candidate.character, preeditText: "", beep: false, candidatePresentation: nil))
     }
 
     private func handleCandidateNavigation(_ key: KeyInput) -> EngineResult? {
@@ -541,11 +574,13 @@ public final class CangjieEngine {
 
     private func queryBuffer() -> [CangjieCandidate] {
         let maxTier = preferences.characterSetMode.rawValue
+        let sortOrder = preferences.candidateSortOrder
+        let uf = preferences.dynamicFrequencyLearning ? userFrequency : nil
         let isWildcard = isWildcardBuffer(buffer)
         if isWildcard && preferences.enableWildcard {
-            return table.lookupWildcard(pattern: buffer, maxTier: maxTier)
+            return table.lookupWildcard(pattern: buffer, maxTier: maxTier, sortOrder: sortOrder)
         }
-        return table.lookup(code: buffer, maxTier: maxTier)
+        return table.lookup(code: buffer, maxTier: maxTier, sortOrder: sortOrder, userFrequency: uf)
     }
 
     private func isWildcardBuffer(_ code: String) -> Bool {

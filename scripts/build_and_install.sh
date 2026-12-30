@@ -53,6 +53,7 @@ SDK_PATH="$(xcrun --show-sdk-path --sdk macosx)"
 SWIFT_FILES=(
     "$ROOT_DIR/Sources/WinCangjie3Core/KeyMap.swift"
     "$ROOT_DIR/Sources/WinCangjie3Core/Preferences.swift"
+    "$ROOT_DIR/Sources/WinCangjie3Core/UserFrequencyStore.swift"
     "$ROOT_DIR/Sources/WinCangjie3Core/CangjieTable.swift"
     "$ROOT_DIR/Sources/WinCangjie3Core/CangjieEngine.swift"
     "$ROOT_DIR/Sources/WinCangjie3Mac/AppDelegate.swift"

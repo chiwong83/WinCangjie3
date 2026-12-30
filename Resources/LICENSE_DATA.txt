@@ -15,3 +15,7 @@ from the following open-source / public-domain sources:
 2. libcangjie data/table.txt (https://github.com/Cangjians/libcangjie)
    Contributors: The libcangjie authors (Koala Yeung, Linquize, Mathieu Bridon, Wan Leung Wong)
    License: Public Domain.
+
+3. Traditional Chinese / Hong Kong Character Frequency Weights
+   Derived from rime-cantonese (essay-cantonese.txt, CC-BY-4.0) and rime-luna-pinyin (LGPL-3.0)
+   to order colliding Cangjie 3 candidates by everyday HK/TW usage frequency (Windows 11 style).
