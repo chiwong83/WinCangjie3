@@ -74,7 +74,7 @@ compile_arch() {
     swiftc \
         -O \
         -sdk "$SDK_PATH" \
-        -target "${arch}-apple-macos12.0" \
+        -target "${arch}-apple-macos13.0" \
         -framework Cocoa \
         -framework InputMethodKit \
         -framework Carbon \
@@ -84,11 +84,17 @@ compile_arch() {
 
 if [[ "$BUILD_UNIVERSAL" == true ]]; then
     compile_arch "arm64" "$BUILD_DIR/WinCangjie3-arm64"
-    compile_arch "x86_64" "$BUILD_DIR/WinCangjie3-x86_64"
-    echo "==> 正在合併為 Universal Binary (Apple Silicon + Intel)..."
-    lipo -create "$BUILD_DIR/WinCangjie3-arm64" "$BUILD_DIR/WinCangjie3-x86_64" \
-        -output "$APP_BUNDLE/Contents/MacOS/WinCangjie3"
-    rm -f "$BUILD_DIR/WinCangjie3-arm64" "$BUILD_DIR/WinCangjie3-x86_64"
+    echo "==> 嘗試編譯 Intel (x86_64) 版本以建立 Universal Binary..."
+    if compile_arch "x86_64" "$BUILD_DIR/WinCangjie3-x86_64" 2>/dev/null; then
+        echo "==> 正在合併為 Universal Binary (Apple Silicon + Intel)..."
+        lipo -create "$BUILD_DIR/WinCangjie3-arm64" "$BUILD_DIR/WinCangjie3-x86_64" \
+            -output "$APP_BUNDLE/Contents/MacOS/WinCangjie3"
+        rm -f "$BUILD_DIR/WinCangjie3-arm64" "$BUILD_DIR/WinCangjie3-x86_64"
+    else
+        echo "⚠️  目前 macOS Command Line Tools 僅支援 Apple Silicon (arm64)，已自動改用原生 arm64 繼續封裝。"
+        mv "$BUILD_DIR/WinCangjie3-arm64" "$APP_BUNDLE/Contents/MacOS/WinCangjie3"
+        rm -f "$BUILD_DIR/WinCangjie3-x86_64"
+    fi
 else
     HOST_ARCH="$(uname -m)"
     compile_arch "$HOST_ARCH" "$APP_BUNDLE/Contents/MacOS/WinCangjie3"
