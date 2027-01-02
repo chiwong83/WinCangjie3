@@ -168,11 +168,41 @@ def test_cangjie3_table():
         assert cands == [expected], f"Expected [{expected!r}] for {code}, got {cands}"
     print("[OK] Microsoft Windows zx full-width punctuation codes verified")
 
+def test_phrases_table():
+    phrases_path = os.path.join(ROOT, "Resources", "phrases.tsv")
+    assert os.path.exists(phrases_path), "Resources/phrases.tsv missing"
+    table = {}
+    total_phrases = 0
+    with open(phrases_path, "r", encoding="utf-8") as f:
+        for line_no, raw in enumerate(f, 1):
+            line = raw.rstrip("\n")
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            assert len(parts) == 2, f"phrases.tsv line {line_no}: expected 2 columns"
+            prefix, rest = parts
+            assert len(prefix) == 1, f"phrases.tsv line {line_no}: prefix must be single char"
+            suffixes = [s for s in rest.split(",") if s]
+            assert suffixes, f"phrases.tsv line {line_no}: empty suffix list"
+            for s in suffixes:
+                for c in s:
+                    cp = ord(c)
+                    assert not (0xE000 <= cp <= 0xF8FF), f"PUA char U+{cp:04X} in phrases.tsv"
+            table[prefix] = suffixes
+            total_phrases += len(suffixes)
+    assert len(table) >= 5000 and total_phrases >= 50000
+    assert "港" in table["香"]
+    assert "係" in table["唔"]
+    assert "邊度" in table["喺"]
+    assert "唔住" in table["對"]
+    assert "話" in table["電"]
+    print(f"[OK] Loaded phrases.tsv: prefixes={len(table)}, total_phrases={total_phrases}")
+
 def test_info_plist():
     with open(PLIST_PATH, "rb") as f:
         plist = plistlib.load(f)
     assert plist["CFBundleIdentifier"] == "com.wincangjie3.inputmethod.WinCangjie3"
-    assert plist["CFBundleShortVersionString"] == "1.1.1"
+    assert plist["CFBundleShortVersionString"] == "1.2.0"
     assert plist["InputMethodConnectionName"] == "WinCangjie3_1_Connection"
     assert plist["InputMethodServerControllerClass"] == "WinCangjie3Controller"
     assert plist["LSBackgroundOnly"] is True
@@ -187,9 +217,10 @@ def test_scripts_and_swift_consistency():
         subprocess.run(["bash", "-n", path], check=True)
     print("[OK] Shell scripts syntax validated with bash -n")
 
-    # Verify all Core/Mac Swift files are listed in build_and_install.sh
+    # Verify all Core/Mac Swift files and resources are listed in build_and_install.sh
     with open(os.path.join(ROOT, "scripts", "build_and_install.sh"), encoding="utf-8") as f:
         build_sh = f.read()
+    assert "phrases.tsv" in build_sh, "phrases.tsv missing from scripts/build_and_install.sh!"
     for folder in ["Sources/WinCangjie3Core", "Sources/WinCangjie3Mac"]:
         for fn in os.listdir(os.path.join(ROOT, folder)):
             if fn.endswith(".swift"):
@@ -220,6 +251,7 @@ def test_scripts_and_swift_consistency():
 
 if __name__ == "__main__":
     test_cangjie3_table()
+    test_phrases_table()
     test_info_plist()
     test_scripts_and_swift_consistency()
     print("\nALL VERIFICATION CHECKS PASSED!")

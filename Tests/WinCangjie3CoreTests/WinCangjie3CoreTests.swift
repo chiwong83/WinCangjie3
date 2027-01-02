@@ -156,4 +156,37 @@ final class WinCangjie3CoreTests: XCTestCase {
             XCTFail("Expected wildcard o*s to match 作")
         }
     }
+
+    func testAssociatedPhrasesAndNonBlockingTyping() {
+        let phrases = PhraseTable()
+        phrases.load(tsvContent: "作\t品,業,為\n品\t質,牌\n")
+        let assocEngine = CangjieEngine(table: table, preferences: prefs, userFrequency: userFreq, phraseTable: phrases)
+
+        // Commit 作 (ohs + Space) -> should open non-blocking 關聯 bar
+        for ch in ["o", "h", "s"] {
+            _ = assocEngine.processKey(KeyInput(characters: ch, keyCode: 0))
+        }
+        let spaceRes = assocEngine.processKey(KeyInput(characters: " ", keyCode: VirtualKeyCode.space))
+        if case .handled(let effect) = spaceRes {
+            XCTAssertEqual(effect.commitText, "作")
+            XCTAssertEqual(effect.candidatePresentation?.isAssociatedPhrase, true)
+            XCTAssertEqual(effect.candidatePresentation?.pageCandidates.map(\.character), ["品", "業", "為"])
+        } else {
+            XCTFail("Expected associated phrases after committing 作")
+        }
+
+        // Pressing '1' inserts 品 and chains to 品's associated phrases!
+        let pick1 = assocEngine.processKey(KeyInput(characters: "1", keyCode: 18))
+        if case .handled(let effect) = pick1 {
+            XCTAssertEqual(effect.commitText, "品")
+            XCTAssertEqual(effect.candidatePresentation?.pageCandidates.map(\.character), ["質", "牌"])
+        } else {
+            XCTFail("Expected chained associated phrases after selecting 品")
+        }
+
+        // Typing Return (without touching arrows) dismisses bar and passes through newline
+        let ret = assocEngine.processKey(KeyInput(characters: "\r", keyCode: VirtualKeyCode.returnKey))
+        XCTAssertEqual(ret, .ignored)
+        XCTAssertFalse(assocEngine.isSelectingAssociatedPhrases)
+    }
 }

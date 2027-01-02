@@ -103,6 +103,7 @@ public final class WinCangjiePreferences {
         static let fullWidthAlphanumeric = "WinCangjie3.fullWidthAlphanumeric"
         static let candidateSortOrder = "WinCangjie3.candidateSortOrder"
         static let dynamicFrequencyLearning = "WinCangjie3.dynamicFrequencyLearning"
+        static let enableAssociatedPhrases = "WinCangjie3.enableAssociatedPhrases"
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -123,7 +124,8 @@ public final class WinCangjiePreferences {
             Keys.candidatePageSize: 9,
             Keys.fullWidthAlphanumeric: false,
             Keys.candidateSortOrder: CandidateSortOrder.win11Frequency.rawValue,
-            Keys.dynamicFrequencyLearning: true
+            Keys.dynamicFrequencyLearning: true,
+            Keys.enableAssociatedPhrases: true
         ])
     }
 
@@ -190,5 +192,10 @@ public final class WinCangjiePreferences {
     public var dynamicFrequencyLearning: Bool {
         get { defaults.bool(forKey: Keys.dynamicFrequencyLearning) }
         set { defaults.set(newValue, forKey: Keys.dynamicFrequencyLearning) }
+    }
+
+    public var enableAssociatedPhrases: Bool {
+        get { defaults.bool(forKey: Keys.enableAssociatedPhrases) }
+        set { defaults.set(newValue, forKey: Keys.enableAssociatedPhrases) }
     }
 }

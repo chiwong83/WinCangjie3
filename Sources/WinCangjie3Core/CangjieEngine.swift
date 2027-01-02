@@ -47,9 +47,11 @@ public enum VirtualKeyCode {
 
 /// Snapshot passed to the UI to render the floating candidate window.
 public struct CandidatePresentation: Equatable {
+    public let badgeText: String
     public let radicals: String
     public let rawCode: String
     public let isWildcard: Bool
+    public let isAssociatedPhrase: Bool
     public let pageCandidates: [CangjieCandidate]
     public let selectedIndexInPage: Int
     public let currentPage: Int       // 0-based
@@ -58,9 +60,11 @@ public struct CandidatePresentation: Equatable {
     public let showCodeHints: Bool
 
     public init(
+        badgeText: String = "倉3",
         radicals: String,
         rawCode: String,
         isWildcard: Bool,
+        isAssociatedPhrase: Bool = false,
         pageCandidates: [CangjieCandidate],
         selectedIndexInPage: Int,
         currentPage: Int,
@@ -68,9 +72,11 @@ public struct CandidatePresentation: Equatable {
         totalCandidates: Int,
         showCodeHints: Bool
     ) {
+        self.badgeText = badgeText
         self.radicals = radicals
         self.rawCode = rawCode
         self.isWildcard = isWildcard
+        self.isAssociatedPhrase = isAssociatedPhrase
         self.pageCandidates = pageCandidates
         self.selectedIndexInPage = selectedIndexInPage
         self.currentPage = currentPage
@@ -113,12 +119,20 @@ public final class CangjieEngine {
     public let table: CangjieTable
     public let preferences: WinCangjiePreferences
     public let userFrequency: UserFrequencyStore
+    public let phraseTable: PhraseTable?
 
     public private(set) var inputMode: InputMode = .chinese
     public private(set) var buffer: String = ""
     public private(set) var candidates: [CangjieCandidate] = []
     public private(set) var isSelectingCandidates: Bool = false
     public private(set) var selectedIndex: Int = 0 // global index into `candidates`
+
+    // Non-blocking associated phrases (關聯字) state
+    public private(set) var associatedPrefix: String = ""
+    public private(set) var associatedPhrases: [String] = []
+    public private(set) var isSelectingAssociatedPhrases: Bool = false
+    public private(set) var associatedSelectedIndex: Int = 0
+    private var associatedSelectionTouched: Bool = false
 
     private let maxCodeLength = 5
     private var doubleQuoteOpen: Bool = true
@@ -127,15 +141,21 @@ public final class CangjieEngine {
     public init(
         table: CangjieTable,
         preferences: WinCangjiePreferences = .shared,
-        userFrequency: UserFrequencyStore = .shared
+        userFrequency: UserFrequencyStore = .shared,
+        phraseTable: PhraseTable? = nil
     ) {
         self.table = table
         self.preferences = preferences
         self.userFrequency = userFrequency
+        self.phraseTable = phraseTable
     }
 
     public var isComposing: Bool {
         !buffer.isEmpty || isSelectingCandidates
+    }
+
+    public var isShowingCandidates: Bool {
+        isSelectingCandidates || isSelectingAssociatedPhrases
     }
 
     public var currentPreedit: String {
@@ -150,6 +170,7 @@ public final class CangjieEngine {
             recordLearnedSelection(current)
         }
         resetComposition()
+        resetAssociatedPhrases()
         inputMode = (inputMode == .chinese) ? .english : .chinese
         return EngineEffect(
             commitText: committed,
@@ -181,6 +202,7 @@ public final class CangjieEngine {
             }
         }
         resetComposition()
+        resetAssociatedPhrases()
         return EngineEffect(commitText: committed, preeditText: "", beep: false, candidatePresentation: nil)
     }
 
@@ -192,28 +214,46 @@ public final class CangjieEngine {
         selectedIndex = 0
     }
 
-    /// Handle clicking a candidate by its 0-based index within the currently displayed page.
+    /// Clear non-blocking associated phrase suggestions.
+    public func resetAssociatedPhrases() {
+        associatedPrefix = ""
+        associatedPhrases = []
+        isSelectingAssociatedPhrases = false
+        associatedSelectedIndex = 0
+        associatedSelectionTouched = false
+    }
+
+    /// Handle clicking a candidate or associated phrase by its 0-based index within the current page.
     public func selectCandidateInCurrentPage(at indexInPage: Int) -> EngineEffect? {
-        guard isSelectingCandidates else { return nil }
         let pageSize = preferences.candidatePageSize
+        if isSelectingAssociatedPhrases {
+            let currentPage = associatedSelectedIndex / pageSize
+            let globalIndex = currentPage * pageSize + indexInPage
+            guard globalIndex >= 0 && globalIndex < associatedPhrases.count else { return nil }
+            let suffix = associatedPhrases[globalIndex]
+            return makeCommitEffect(text: suffix, allowAssociated: true)
+        }
+        guard isSelectingCandidates else { return nil }
         let currentPage = selectedIndex / pageSize
         let globalIndex = currentPage * pageSize + indexInPage
         guard globalIndex >= 0 && globalIndex < candidates.count else { return nil }
         let candidate = candidates[globalIndex]
         recordLearnedSelection(candidate)
         resetComposition()
-        return EngineEffect(commitText: candidate.character, preeditText: "", beep: false, candidatePresentation: nil)
+        return makeCommitEffect(text: candidate.character, allowAssociated: true)
     }
 
     /// Main key event entry point.
     public func processKey(_ key: KeyInput) -> EngineResult {
         // Never intercept Command shortcuts (Cmd+C, Cmd+V, Cmd+Space, etc.)
         if key.hasCommand {
+            resetAssociatedPhrases()
             return .ignored
         }
 
         // Ctrl+Alt+punctuation or Ctrl+punctuation quick full-width punctuation (Windows habit)
         if key.hasControl && !key.hasCommand {
+            resetAssociatedPhrases()
             if let quick = WindowsPunctuation.ctrlQuickPunctuation[key.characters], !isComposing {
                 return .handled(EngineEffect(commitText: quick))
             }
@@ -222,11 +262,13 @@ public final class CangjieEngine {
         }
 
         if key.hasOption {
+            resetAssociatedPhrases()
             return .ignored
         }
 
         // English direct input mode (or Caps Lock active while not composing, matching Windows ChangJie)
         if inputMode == .english || (key.hasCapsLock && !isComposing) {
+            resetAssociatedPhrases()
             if preferences.fullWidthAlphanumeric,
                let ch = key.characters.first,
                let ascii = ch.asciiValue,
@@ -234,6 +276,16 @@ public final class CangjieEngine {
                 return .handled(EngineEffect(commitText: WindowsPunctuation.toFullWidthCharacter(key.characters)))
             }
             return .ignored
+        }
+
+        // --- Non-blocking Associated Phrases (關聯字) Mode ---
+        if isSelectingAssociatedPhrases && !isComposing {
+            if let assocResult = handleAssociatedPhraseKey(key) {
+                return assocResult
+            }
+            // Any other key (letters, Space, Backspace, Return if untouched, punctuation)
+            // dismisses the bar cleanly and flows directly into normal typing!
+            resetAssociatedPhrases()
         }
 
         // --- Chinese (Windows Cangjie 3) Mode ---
@@ -433,18 +485,18 @@ public final class CangjieEngine {
                     if let current = currentSelectedCandidate {
                         recordLearnedSelection(current)
                     }
-                    let chosen = currentSelectedCandidate?.character
+                    let chosen = currentSelectedCandidate?.character ?? ""
                     resetComposition()
-                    return .handled(EngineEffect(commitText: chosen, preeditText: "", candidatePresentation: nil))
+                    return .handled(makeCommitEffect(text: chosen, allowAssociated: !chosen.isEmpty))
                 }
 
             case .commitSelected:
                 if let current = currentSelectedCandidate {
                     recordLearnedSelection(current)
                 }
-                let chosen = currentSelectedCandidate?.character
+                let chosen = currentSelectedCandidate?.character ?? ""
                 resetComposition()
-                return .handled(EngineEffect(commitText: chosen, preeditText: "", candidatePresentation: nil))
+                return .handled(makeCommitEffect(text: chosen, allowAssociated: !chosen.isEmpty))
             }
         }
 
@@ -468,8 +520,9 @@ public final class CangjieEngine {
         if matches.count == 1 {
             // Signature Windows ChangJie instant commit when only 1 candidate matches!
             let chosen = matches[0].character
+            let isPunct = matches[0].code.hasPrefix("zx")
             resetComposition()
-            return .handled(EngineEffect(commitText: chosen, preeditText: "", beep: false, candidatePresentation: nil))
+            return .handled(makeCommitEffect(text: chosen, allowAssociated: !isPunct))
         }
 
         // Multiple candidates -> open floating candidate window
@@ -490,16 +543,17 @@ public final class CangjieEngine {
             if let current = currentSelectedCandidate {
                 recordLearnedSelection(current)
             }
-            let chosen = currentSelectedCandidate?.character
+            let chosen = currentSelectedCandidate?.character ?? ""
             resetComposition()
-            return .handled(EngineEffect(commitText: chosen, preeditText: "", candidatePresentation: nil))
+            return .handled(makeCommitEffect(text: chosen, allowAssociated: !chosen.isEmpty))
         }
 
         // While composing without candidate list: commit exact first match if valid, else commit raw buffer
         let matches = queryBuffer()
         if let first = matches.first {
+            let isPunct = first.code.hasPrefix("zx")
             resetComposition()
-            return .handled(EngineEffect(commitText: first.character, preeditText: "", candidatePresentation: nil))
+            return .handled(makeCommitEffect(text: first.character, allowAssociated: !isPunct))
         } else {
             let raw = buffer
             resetComposition()
@@ -523,7 +577,7 @@ public final class CangjieEngine {
         let candidate = candidates[targetIndex]
         recordLearnedSelection(candidate)
         resetComposition()
-        return .handled(EngineEffect(commitText: candidate.character, preeditText: "", beep: false, candidatePresentation: nil))
+        return .handled(makeCommitEffect(text: candidate.character, allowAssociated: true))
     }
 
     private func handleCandidateNavigation(_ key: KeyInput) -> EngineResult? {
@@ -604,15 +658,159 @@ public final class CangjieEngine {
         let idxInPage = selectedIndex - start
 
         return CandidatePresentation(
+            badgeText: "倉3",
             radicals: currentPreedit,
             rawCode: buffer,
             isWildcard: isWildcardBuffer(buffer),
+            isAssociatedPhrase: false,
             pageCandidates: pageSlice,
             selectedIndexInPage: idxInPage,
             currentPage: currentPage,
             totalPages: totalPages,
             totalCandidates: candidates.count,
             showCodeHints: preferences.showCodeHint && isWildcardBuffer(buffer)
+        )
+    }
+
+    // MARK: - Associated Phrases (關聯字)
+
+    private func makeCommitEffect(text: String, allowAssociated: Bool) -> EngineEffect {
+        guard allowAssociated,
+              preferences.enableAssociatedPhrases,
+              let phrases = phraseTable?.lookup(after: text),
+              !phrases.isEmpty,
+              let lastChar = text.last else {
+            resetAssociatedPhrases()
+            return EngineEffect(commitText: text, preeditText: "", beep: false, candidatePresentation: nil)
+        }
+
+        associatedPrefix = String(lastChar)
+        associatedPhrases = phrases
+        associatedSelectedIndex = 0
+        associatedSelectionTouched = false
+        isSelectingAssociatedPhrases = true
+
+        return EngineEffect(
+            commitText: text,
+            preeditText: "",
+            beep: false,
+            candidatePresentation: makeAssociatedPresentation()
+        )
+    }
+
+    private func handleAssociatedPhraseKey(_ key: KeyInput) -> EngineResult? {
+        let pageSize = preferences.candidatePageSize
+        let total = associatedPhrases.count
+        guard total > 0 else {
+            resetAssociatedPhrases()
+            return nil
+        }
+        let totalPages = max(1, (total + pageSize - 1) / pageSize)
+        let currentPage = associatedSelectedIndex / pageSize
+
+        // Escape dismisses associated phrase bar without passing Esc to app
+        if key.keyCode == VirtualKeyCode.escape {
+            resetAssociatedPhrases()
+            return .handled(EngineEffect(preeditText: "", candidatePresentation: nil))
+        }
+
+        // Digits 1–9 immediately insert the associated phrase & chain next predictions
+        if let digit = digitValue(of: key.characters), digit >= 1 && digit <= 9 {
+            let targetIndex = currentPage * pageSize + (digit - 1)
+            if targetIndex < total {
+                let suffix = associatedPhrases[targetIndex]
+                return .handled(makeCommitEffect(text: suffix, allowAssociated: true))
+            }
+            return .handled(EngineEffect(
+                preeditText: "",
+                beep: true,
+                candidatePresentation: makeAssociatedPresentation()
+            ))
+        }
+
+        // Arrow navigation selects within associated phrase bar
+        switch key.keyCode {
+        case VirtualKeyCode.rightArrow, VirtualKeyCode.downArrow:
+            associatedSelectionTouched = true
+            associatedSelectedIndex = (associatedSelectedIndex + 1) % total
+            return .handled(EngineEffect(preeditText: "", candidatePresentation: makeAssociatedPresentation()))
+
+        case VirtualKeyCode.leftArrow, VirtualKeyCode.upArrow:
+            associatedSelectionTouched = true
+            associatedSelectedIndex = (associatedSelectedIndex - 1 + total) % total
+            return .handled(EngineEffect(preeditText: "", candidatePresentation: makeAssociatedPresentation()))
+
+        case VirtualKeyCode.pageDown:
+            associatedSelectionTouched = true
+            let nextPage = (currentPage + 1) % totalPages
+            associatedSelectedIndex = nextPage * pageSize
+            return .handled(EngineEffect(preeditText: "", candidatePresentation: makeAssociatedPresentation()))
+
+        case VirtualKeyCode.pageUp:
+            associatedSelectionTouched = true
+            let prevPage = (currentPage - 1 + totalPages) % totalPages
+            associatedSelectedIndex = prevPage * pageSize
+            return .handled(EngineEffect(preeditText: "", candidatePresentation: makeAssociatedPresentation()))
+
+        case VirtualKeyCode.returnKey, VirtualKeyCode.enterNumpad:
+            // Only intercept Enter if user actively highlighted an associated word;
+            // otherwise dismiss bar and let Enter insert a normal newline!
+            if associatedSelectionTouched {
+                let suffix = associatedPhrases[associatedSelectedIndex]
+                return .handled(makeCommitEffect(text: suffix, allowAssociated: true))
+            }
+            return nil
+
+        default:
+            break
+        }
+
+        // Paging shortcuts (`>`/`=` next page, `<`/`-` prev page) when multiple pages exist
+        if totalPages > 1 {
+            switch key.characters {
+            case ">", "=":
+                associatedSelectionTouched = true
+                let nextPage = (currentPage + 1) % totalPages
+                associatedSelectedIndex = nextPage * pageSize
+                return .handled(EngineEffect(preeditText: "", candidatePresentation: makeAssociatedPresentation()))
+            case "<", "-":
+                associatedSelectionTouched = true
+                let prevPage = (currentPage - 1 + totalPages) % totalPages
+                associatedSelectedIndex = prevPage * pageSize
+                return .handled(EngineEffect(preeditText: "", candidatePresentation: makeAssociatedPresentation()))
+            default:
+                break
+            }
+        }
+
+        // Everything else (letters, Space, Backspace, punctuation) dismisses bar and proceeds normally
+        return nil
+    }
+
+    private func makeAssociatedPresentation() -> CandidatePresentation? {
+        guard isSelectingAssociatedPhrases, !associatedPhrases.isEmpty else { return nil }
+        let pageSize = preferences.candidatePageSize
+        let totalPages = max(1, (associatedPhrases.count + pageSize - 1) / pageSize)
+        let currentPage = associatedSelectedIndex / pageSize
+        let start = currentPage * pageSize
+        let end = min(start + pageSize, associatedPhrases.count)
+        let pageSlice = associatedPhrases[start..<end].map {
+            CangjieCandidate(character: $0, code: "", tier: 0)
+        }
+        let idxInPage = associatedSelectedIndex - start
+
+        return CandidatePresentation(
+            badgeText: "關聯",
+            radicals: associatedPrefix,
+            rawCode: "",
+            isWildcard: false,
+            isAssociatedPhrase: true,
+            pageCandidates: pageSlice,
+            selectedIndexInPage: associatedSelectionTouched ? idxInPage : -1,
+            currentPage: currentPage,
+            totalPages: totalPages,
+            totalCandidates: associatedPhrases.count,
+            showCodeHints: false
         )
     }
 

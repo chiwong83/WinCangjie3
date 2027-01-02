@@ -11,7 +11,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/build"
-VERSION="1.1.1"
+VERSION="1.2.0"
 APP_NAME="WinCangjie3.app"
 VOL_NAME="微軟倉頡三代 WinCangjie3"
 DMG_NAME="WinCangjie3-${VERSION}.dmg"

@@ -13,7 +13,12 @@ final class WinCangjie3Controller: IMKInputController {
     private let shiftTapMaxDuration: TimeInterval = 0.45
 
     override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
-        self.engine = CangjieEngine(table: AppDelegate.sharedTable, preferences: .shared)
+        self.engine = CangjieEngine(
+            table: AppDelegate.sharedTable,
+            preferences: .shared,
+            userFrequency: .shared,
+            phraseTable: AppDelegate.sharedPhrases
+        )
         super.init(server: server, delegate: delegate, client: inputClient)
     }
 
@@ -37,6 +42,7 @@ final class WinCangjie3Controller: IMKInputController {
             apply(effect: effect, to: client)
         } else {
             engine.resetComposition()
+            engine.resetAssociatedPhrases()
             CandidateWindowController.shared.hide()
         }
         shiftPressedAlone = false
@@ -46,6 +52,7 @@ final class WinCangjie3Controller: IMKInputController {
     override func commitComposition(_ sender: Any!) {
         guard let client = sender as? IMKTextInput else {
             engine.resetComposition()
+            engine.resetAssociatedPhrases()
             CandidateWindowController.shared.hide()
             return
         }
@@ -87,6 +94,9 @@ final class WinCangjie3Controller: IMKInputController {
         let result = engine.processKey(keyInput)
         switch result {
         case .ignored:
+            if !engine.isShowingCandidates {
+                CandidateWindowController.shared.hide()
+            }
             return false
         case .handled(let effect):
             apply(effect: effect, to: client)
@@ -276,7 +286,12 @@ final class WinCangjie3Controller: IMKInputController {
 
         menu.addItem(.separator())
 
-        // Windows 11-style dynamic frequency learning
+        // Windows 11-style dynamic frequency learning & associated phrases
+        menu.addItem(makeMenuItem(
+            title: "啟用關聯字（輸入後顯示常用詞聯想）",
+            action: #selector(menuToggleAssociatedPhrases(_:)),
+            checked: prefs.enableAssociatedPhrases
+        ))
         menu.addItem(makeMenuItem(
             title: "動態調整常用字排序（自動記憶選字習慣）",
             action: #selector(menuToggleDynamicLearning(_:)),
@@ -319,7 +334,7 @@ final class WinCangjie3Controller: IMKInputController {
         menu.addItem(.separator())
 
         menu.addItem(makeMenuItem(
-            title: "關於微軟倉頡三代 (WinCangjie3 v1.1.1)",
+            title: "關於微軟倉頡三代 (WinCangjie3 v1.2.0)",
             action: #selector(menuShowAbout(_:))
         ))
 
@@ -405,6 +420,16 @@ final class WinCangjie3Controller: IMKInputController {
         showMenuFeedback("字集：大字集（Unicode 擴展）", sender: sender)
     }
 
+    @objc private func menuToggleAssociatedPhrases(_ sender: Any?) {
+        engine.preferences.enableAssociatedPhrases.toggle()
+        if !engine.preferences.enableAssociatedPhrases {
+            engine.resetAssociatedPhrases()
+            CandidateWindowController.shared.hide()
+        }
+        let msg = engine.preferences.enableAssociatedPhrases ? "關聯字聯想：開啟" : "關聯字聯想：關閉"
+        showMenuFeedback(msg, sender: sender)
+    }
+
     @objc private func menuToggleDynamicLearning(_ sender: Any?) {
         engine.preferences.dynamicFrequencyLearning.toggle()
         let msg = engine.preferences.dynamicFrequencyLearning ? "動態常用字學習：開啟" : "動態常用字學習：關閉"
@@ -441,15 +466,16 @@ final class WinCangjie3Controller: IMKInputController {
         let alert = NSAlert()
         alert.messageText = "微軟倉頡三代 (WinCangjie3)"
         alert.informativeText = """
-        版本：1.1.1
+        版本：1.2.0
         詞庫條目：\(AppDelegate.sharedTable.totalEntries) 筆（Big5 + HKSCS 香港字 + Unicode 擴展）
+        關聯字庫：\(AppDelegate.sharedPhrases.totalPhrases) 條（\(AppDelegate.sharedPhrases.totalPrefixes) 個字首）
         排序模式：\(engine.preferences.candidateSortOrder.displayName)
         視窗排列：\(engine.preferences.candidateOrientation == .horizontal ? "橫排" : "直排")
         已學習字碼：\(engine.userFrequency.learnedCodeCount) 組
 
         快捷操作：
         • 空白鍵：單字直接出字／多字開啟候選清單及翻頁
-        • 1–9 數字鍵：選取候選字（自動學習常用字排前）
+        • 1–9 數字鍵：選字／直接插入關聯字（可連續接續）
         • 單按 Shift 鍵：快速切換中／英文模式
         • zx 編碼（如 zxab=，、zxad=。）：微軟標點輸入
         • * 或 z：萬用字元查詢（例：a*a、o*s）

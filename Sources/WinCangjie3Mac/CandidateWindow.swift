@@ -177,8 +177,16 @@ final class CandidateWindowController {
         orientation: CandidateOrientation,
         cursorRect: NSRect
     ) {
+        badgeLabel.stringValue = presentation.badgeText
+        badgeLabel.textColor = presentation.isAssociatedPhrase ? .controlAccentColor : .secondaryLabelColor
         radicalLabel.stringValue = presentation.radicals
-        if presentation.totalPages > 1 {
+        if presentation.isAssociatedPhrase {
+            if presentation.totalPages > 1 {
+                pageLabel.stringValue = "\(presentation.currentPage + 1)/\(presentation.totalPages)（共\(presentation.totalCandidates)詞）"
+            } else {
+                pageLabel.stringValue = "按 1-\(presentation.pageCandidates.count) 選詞"
+            }
+        } else if presentation.totalPages > 1 {
             pageLabel.stringValue = "\(presentation.currentPage + 1)/\(presentation.totalPages)（共\(presentation.totalCandidates)字）"
         } else {
             pageLabel.stringValue = "共\(presentation.totalCandidates)字"
